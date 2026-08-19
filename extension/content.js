@@ -175,7 +175,10 @@
     }
   }
 
-  function base64ToArrayBuffer(b64) {
+  function base64ToArrayBuffer(dataUrl) {
+    // The background returns a full data URL ("data:audio/wav;base64,XXXX");
+    // atob needs only the base64 payload, so strip the prefix if present.
+    const b64 = dataUrl.includes(",") ? dataUrl.slice(dataUrl.indexOf(",") + 1) : dataUrl;
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -435,6 +438,7 @@
             <input type="text" id="pv-ul-name" placeholder="Voice name" />
             <input type="text" id="pv-ul-text" placeholder="Transcript (optional)" />
             <input type="file" id="pv-ul-file" accept="audio/*" />
+            <button id="pv-ul-submit" class="pv-primary">Upload &amp; create voice</button>
           </div>
 
           <div class="pv-tab-body" id="pv-tab-describe" hidden>
@@ -496,12 +500,13 @@
       recording = null;
     };
 
-    // upload
-    overlay.querySelector("#pv-ul-file").onchange = async (e) => {
-      const name = overlay.querySelector("#pv-ul-name").value.trim() || "uploaded-voice";
+    // upload — explicit submit (button), not auto-submit on file select
+    overlay.querySelector("#pv-ul-submit").onclick = async () => {
+      const name = overlay.querySelector("#pv-ul-name").value.trim();
       const text = overlay.querySelector("#pv-ul-text").value.trim();
-      const file = e.target.files[0];
-      if (!file) return;
+      const file = overlay.querySelector("#pv-ul-file").files[0];
+      if (!name) return alert("Please enter a voice name.");
+      if (!file) return alert("Please choose an audio file first.");
       setStatus("Processing audio…");
       const buf = await decodeAudio(await file.arrayBuffer());
       await submitClone(name, text, audioBufferToWav(buf));

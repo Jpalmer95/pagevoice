@@ -1,3 +1,8 @@
+/* Ensure the `hidden` attribute always wins. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   width: 260px;
   margin: 0;

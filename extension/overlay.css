@@ -1,5 +1,10 @@
 /* pagevoice overlay + paragraph highlight styles */
 
+/* The `hidden` attribute must win over `display: flex` rules below. */
+[hidden] {
+  display: none !important;
+}
+
 #pagevoice-overlay {
   position: fixed;
   bottom: 20px;
