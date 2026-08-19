@@ -69,12 +69,22 @@ class _PrioritySynth:
 _synth = _PrioritySynth()
 
 # Voices exposed to the extension for the fast / quality preset modes.
+# This is the authoritative list of the 54 voice packs in hexgrad/Kokoro-82M
+# (verified against the model repo's voices/ directory).
 KOKORO_VOICES = [
-    "af_heart", "af_bella", "af_sky", "af_nicole", "af_sarah",
-    "am_adam", "am_michael", "am_eric",
-    "bf_emma", "bf_isabella", "bm_george", "bm_lewis",
-    "af_dora", "af_lily", "af_sadie", "am_liam", "am_onyx", "am_patrik",
-    "bf_alice", "bf_lily", "bm_fable",
+    "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore",
+    "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
+    "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael",
+    "am_onyx", "am_puck", "am_santa",
+    "bf_alice", "bf_emma", "bf_isabella", "bf_lily",
+    "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
+    "ef_dora", "em_alex", "em_santa", "ff_siwis",
+    "hf_alpha", "hf_beta", "hm_omega", "hm_psi",
+    "if_sara", "im_nicola",
+    "jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo",
+    "pf_dora", "pm_alex", "pm_santa",
+    "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_xiaoyi",
+    "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang",
 ]
 QWEN3_SPEAKERS = [
     "Aiden", "Ryan", "Vivian", "Serena", "Uncle_Fu",
@@ -134,21 +144,27 @@ def synthesize(req: SynthesizeRequest):
 
     engine, name = _parse_voice(req.voice)
 
-    if engine == "custom":
-        rec = registry.get_voice(name)
-        if not rec:
-            raise HTTPException(404, f"unknown custom voice: {name}")
-        ref_audio = rec["ref_audio"]
-        ref_text = rec.get("ref_text", "")
-        with _synth.guard(high_priority=not req.prefetch):
-            audio, sr = manager.synthesize(
-                "clone", text, ref_audio=ref_audio, ref_text=ref_text
-            )
-    elif engine in ("kokoro", "qwen3"):
-        with _synth.guard(high_priority=not req.prefetch):
-            audio, sr = manager.synthesize(engine, text, voice=name)
-    else:
-        raise HTTPException(400, f"unknown voice engine: {engine}")
+    try:
+        if engine == "custom":
+            rec = registry.get_voice(name)
+            if not rec:
+                raise HTTPException(404, f"unknown custom voice: {name}")
+            with _synth.guard(high_priority=not req.prefetch):
+                audio, sr = manager.synthesize(
+                    "clone", text,
+                    ref_audio=rec["ref_audio"], ref_text=rec.get("ref_text", ""),
+                )
+        elif engine in ("kokoro", "qwen3"):
+            with _synth.guard(high_priority=not req.prefetch):
+                audio, sr = manager.synthesize(engine, text, voice=name)
+        else:
+            raise HTTPException(400, f"unknown voice engine: {engine}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        # e.g. an unknown Kokoro voice pack (hf_hub_download 404) — surface it
+        # as a clean 400 instead of a cryptic 500.
+        raise HTTPException(400, f"synthesis failed: {e}")
 
     return Response(
         content=_to_wav_bytes(audio, sr),

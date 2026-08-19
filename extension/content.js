@@ -31,6 +31,7 @@
   let cacheBytes = 0;
   let prefetchToken = 0; // bumped on jump/voice-change to cancel stale prefetch
   let currentObjectUrl = null;
+  let dragState = null; // {x, y, left, top} while dragging the overlay header
 
   const DEFAULTS = { speed: 1.0, voice: "kokoro/af_heart" };
 
@@ -451,6 +452,7 @@
     `;
     document.documentElement.appendChild(overlay);
     wireOverlay();
+    makeDraggable();
   }
 
   function wireOverlay() {
@@ -525,6 +527,22 @@
       setStatus(`Voice "${res.result.name}" created.`);
       await refreshVoiceSelect();
     };
+  }
+
+  function makeDraggable() {
+    const header = overlay.querySelector(".pv-header");
+    header.addEventListener("mousedown", (e) => {
+      if (e.target.closest("button")) return; // allow buttons to still be clicked
+      const rect = overlay.getBoundingClientRect();
+      // switch from bottom/right anchoring to explicit left/top so it can move
+      overlay.style.left = rect.left + "px";
+      overlay.style.top = rect.top + "px";
+      overlay.style.right = "auto";
+      overlay.style.bottom = "auto";
+      dragState = { x: e.clientX, y: e.clientY, left: rect.left, top: rect.top };
+      header.style.cursor = "grabbing";
+      e.preventDefault();
+    });
   }
 
   async function submitClone(name, text, wavBuffer) {
@@ -665,6 +683,19 @@
       return false;
     }
     return false;
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!dragState || !overlay) return;
+    const left = Math.max(0, Math.min(dragState.left + e.clientX - dragState.x, window.innerWidth - 60));
+    const top = Math.max(0, Math.min(dragState.top + e.clientY - dragState.y, window.innerHeight - 60));
+    overlay.style.left = left + "px";
+    overlay.style.top = top + "px";
+  });
+  window.addEventListener("mouseup", () => {
+    if (!dragState) return;
+    dragState = null;
+    if (overlay) overlay.querySelector(".pv-header").style.cursor = "grab";
   });
 
   document.addEventListener("keydown", onKeydown);
