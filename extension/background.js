@@ -25,12 +25,12 @@ function base64ToBytes(b64) {
   return bytes;
 }
 
-async function synth(text, voice) {
+async function synth(text, voice, prefetch = false) {
   const server = await getServer();
   const res = await fetch(`${server}/synthesize`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, voice }),
+    body: JSON.stringify({ text, voice, prefetch }),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -83,7 +83,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     try {
       switch (msg.type) {
         case "SYNTH":
-          return { ok: true, dataUrl: await synth(msg.text, msg.voice) };
+          return { ok: true, dataUrl: await synth(msg.text, msg.voice, msg.prefetch) };
         case "VOICES":
           return { ok: true, voices: await getVoices() };
         case "HEALTH":

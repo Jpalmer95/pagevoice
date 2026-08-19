@@ -19,9 +19,18 @@
   let speed = 1.0;
   let currentVoice = "kokoro/af_heart";
   let voices = null; // grouped voice list from server
-  let synthToken = 0;
   let overlay = null;
   let recording = null; // {stream, recorder, chunks}
+
+  // ---- synthesis cache + prefetch ----
+  // Cached audio is keyed by "voice|index" so switching voices (and back) reuses
+  // what was already synthesized. LRU-evicted by total bytes to bound memory.
+  const audioCache = new Map(); // "voice|index" -> ArrayBuffer
+  const inFlight = new Map(); // "voice|index" -> Promise<ArrayBuffer> (dedupe)
+  const CACHE_MAX_BYTES = 40 * 1024 * 1024; // 40 MB cap
+  let cacheBytes = 0;
+  let prefetchToken = 0; // bumped on jump/voice-change to cancel stale prefetch
+  let currentObjectUrl = null;
 
   const DEFAULTS = { speed: 1.0, voice: "kokoro/af_heart" };
 
@@ -143,25 +152,114 @@
     paragraphs.forEach((p) => p.node.classList.remove("pagevoice-active"));
   }
 
-  async function synthDataUrl(text, voice) {
-    const token = ++synthToken;
-    const res = await send({ type: "SYNTH", text, voice });
-    if (!res.ok) throw new Error(res.error);
-    return { token, dataUrl: res.dataUrl };
+  // ---- audio cache (LRU by total bytes) ----
+  function cacheKey(voice, index) {
+    return voice + "|" + index;
   }
 
-  async function readParagraph(index) {
+  function cacheGet(key) {
+    if (!audioCache.has(key)) return null;
+    const buf = audioCache.get(key);
+    audioCache.delete(key);
+    audioCache.set(key, buf); // touch -> most-recently-used
+    return buf;
+  }
+
+  function cachePut(key, buf) {
+    audioCache.set(key, buf);
+    cacheBytes += buf.byteLength;
+    for (const [k, b] of audioCache) {
+      if (cacheBytes <= CACHE_MAX_BYTES) break;
+      audioCache.delete(k);
+      cacheBytes -= b.byteLength;
+    }
+  }
+
+  function base64ToArrayBuffer(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  // ---- synthesis (deduped so prefetch + playback never double-synthesize) ----
+  function synthBuffer(text, voice, prefetch = false) {
+    return send({ type: "SYNTH", text, voice, prefetch }).then((res) => {
+      if (!res.ok) throw new Error(res.error);
+      return base64ToArrayBuffer(res.dataUrl);
+    });
+  }
+
+  function synthCached(text, voice, key, prefetch = false) {
+    if (inFlight.has(key)) return inFlight.get(key);
+    const p = synthBuffer(text, voice, prefetch).then((buf) => {
+      inFlight.delete(key);
+      return buf;
+    });
+    inFlight.set(key, p);
+    return p;
+  }
+
+  async function ensureCached(index) {
+    const key = cacheKey(currentVoice, index);
+    const hit = cacheGet(key);
+    if (hit) return hit;
+    const buf = await synthCached(paragraphs[index].text, currentVoice, key, false);
+    cachePut(key, buf);
+    return buf;
+  }
+
+  function voiceEngine(voiceId) {
+    return voiceId.split("/")[0];
+  }
+
+  // Kokoro is ~instant so we can look further ahead cheaply; Qwen3/custom voices
+  // are roughly realtime, so a shorter window keeps memory + server queue small.
+  function prefetchDepth(voiceId) {
+    return voiceEngine(voiceId) === "kokoro" ? 4 : 2;
+  }
+
+  // Fill the cache a few paragraphs ahead of the playhead. Fire-and-forget: runs
+  // in the background while the current paragraph plays, so continuous reading
+  // advances with no synthesis gap.
+  async function prefetchAhead() {
+    const token = ++prefetchToken;
+    const depth = prefetchDepth(currentVoice);
+    for (let i = currentIndex + 1; i <= currentIndex + depth && i < paragraphs.length; i++) {
+      if (token !== prefetchToken) return; // superseded by a jump / voice change
+      const key = cacheKey(currentVoice, i);
+      if (audioCache.has(key)) continue;
+      try {
+        const buf = await synthCached(paragraphs[i].text, currentVoice, key, true);
+        if (token !== prefetchToken) return;
+        cachePut(key, buf);
+      } catch (_) {
+        return;
+      }
+    }
+  }
+
+  async function playBuffer(buf) {
+    const blob = new Blob([buf], { type: "audio/wav" });
+    const url = URL.createObjectURL(blob);
+    if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+    currentObjectUrl = url;
+    audio.src = url;
+    audio.playbackRate = speed;
+    await audio.play();
+  }
+
+  async function playParagraph(index) {
     if (index < 0 || index >= paragraphs.length) return;
     currentIndex = index;
     highlight(index);
     setStatus("Synthesizing…");
     try {
-      const { token, dataUrl } = await synthDataUrl(paragraphs[index].text, currentVoice);
-      if (token !== synthToken || status !== "playing") return; // superseded
-      audio.src = dataUrl;
-      audio.playbackRate = speed;
-      await audio.play();
+      const buf = await ensureCached(index);
+      if (currentIndex !== index || status !== "playing") return; // superseded
+      await playBuffer(buf);
       setStatus(`Reading ${index + 1}/${paragraphs.length}`);
+      prefetchAhead(); // keep the window filled for seamless advance
     } catch (e) {
       setStatus("Error: " + e.message);
       status = "idle";
@@ -175,20 +273,33 @@
       stopReading();
       return;
     }
-    readParagraph(currentIndex + 1);
+    playParagraph(currentIndex + 1);
   });
 
   function startReading(fromIndex) {
     status = "playing";
-    synthToken++; // cancel any stale synth
-    readParagraph(fromIndex);
+    playParagraph(fromIndex);
+    updateControls();
+  }
+
+  // Jump to a paragraph: cache hit plays instantly; otherwise synthesize it now
+  // and deprioritize any in-flight prefetch so it isn't starved behind lookahead.
+  function jumpTo(index) {
+    status = "playing";
+    prefetchToken++; // cancel stale prefetch
+    audio.pause(); // stop current audio immediately
+    playParagraph(index);
     updateControls();
   }
 
   function stopReading() {
     status = "idle";
-    synthToken++;
+    prefetchToken++;
     audio.pause();
+    if (currentObjectUrl) {
+      URL.revokeObjectURL(currentObjectUrl);
+      currentObjectUrl = null;
+    }
     audio.removeAttribute("src");
     audio.load();
     clearHighlight();
@@ -214,16 +325,12 @@
 
   function step(delta) {
     const wasPlaying = status === "playing" || status === "paused";
-    synthToken++;
-    audio.pause();
-    audio.removeAttribute("src");
-    audio.load();
-    currentIndex = Math.max(0, Math.min(paragraphs.length - 1, currentIndex + delta));
+    const next = Math.max(0, Math.min(paragraphs.length - 1, currentIndex + delta));
     if (wasPlaying) {
-      status = "playing";
-      readParagraph(currentIndex);
+      jumpTo(next);
     } else {
-      highlight(currentIndex);
+      currentIndex = next;
+      highlight(next);
     }
     updateControls();
   }
@@ -359,6 +466,12 @@
     overlay.querySelector("#pv-voice-select").onchange = (e) => {
       currentVoice = e.target.value;
       chrome.storage.local.set({ voice: currentVoice });
+      // Re-read the current paragraph in the new voice so the change is heard
+      // immediately (the cache is keyed by voice, so old-voice audio is kept
+      // and reused if the user switches back).
+      if (status === "playing" || status === "paused") {
+        jumpTo(currentIndex);
+      }
     };
 
     // tabs
@@ -457,7 +570,7 @@
   function attachParagraphListeners() {
     paragraphs.forEach((p, i) => {
       p.node.classList.add("pagevoice-par");
-      p.node.onclick = () => startReading(i);
+      p.node.onclick = () => jumpTo(i);
     });
   }
 
@@ -513,9 +626,16 @@
 
   function deactivate() {
     status = "idle";
-    synthToken++;
+    prefetchToken++;
     audio.pause();
+    if (currentObjectUrl) {
+      URL.revokeObjectURL(currentObjectUrl);
+      currentObjectUrl = null;
+    }
     audio.removeAttribute("src");
+    audioCache.clear();
+    cacheBytes = 0;
+    inFlight.clear();
     if (recording) {
       try {
         recording.recorder.stop();

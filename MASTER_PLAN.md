@@ -32,6 +32,16 @@ enable/disable-able on any page, start anywhere per-paragraph, and support 0.5�
 - [ ] **Reviewed existing open source:** `local_tts_reader` (42★) is a popup reader
       assuming an OpenAI-compatible endpoint — no cloning, no voice design, no paragraph
       overlay. Not a fit; built fresh but reused the author's TTS engine stack.
+- [x] **LRU audio cache + lookahead prefetch.** Synthesized audio is cached (keyed by
+      `voice|paragraph-index`, 40 MB byte cap, LRU eviction) so re-clicking a paragraph
+      replays instantly and continuous reading advances with no gap. Prefetch depth is
+      adaptive: 4 ahead for Kokoro (fast), 2 ahead for Qwen3/custom (realtime-ish).
+- [x] **Jump-priority on the server.** The synthesis lock is a priority queue: an
+      interactive click (`prefetch:false`) jumps ahead of queued lookahead requests
+      (`prefetch:true`), so a user's jump isn't starved behind prefetch. Verified:
+      interactive request completed before both queued prefetches in a concurrent test.
+- [x] **Speed change does not invalidate the cache** — speed is applied at playback via
+      `playbackRate` (pitch-preserved), never baked into the audio.
 
 ## Current status
 
@@ -44,10 +54,13 @@ enable/disable-able on any page, start anywhere per-paragraph, and support 0.5�
 
 ## Roadmap / future ideas
 
+- [ ] **Streaming synthesis** (Qwen3 `non_streaming_mode=false` + SSE/WebSocket) — the
+      remaining latency lever: lowers first-word latency on slow voices (a clone ~1–2×
+      realtime currently takes seconds before audio starts). Cache/prefetch already hide
+      the gap *between* paragraphs; streaming would hide the *first* paragraph's gap too.
 - [ ] Sentence-level highlighting within the active paragraph.
 - [ ] Word/character timestamps for karaoke-style sync (Kokoro yields per-chunk timing).
 - [ ] Multi-language auto-detection (Kokoro + Qwen3 both multilingual).
-- [ ] Streaming synthesis (Qwen3 `non_streaming_mode=false`) for lower first-word latency.
 - [ ] Packaged release (`.crx` / Chrome Web Store / Brave Web Store).
 - [ ] Readability.js integration as an optional fallback extractor.
 - [ ] Skip links/captions/boilerplate refinement on messy pages.

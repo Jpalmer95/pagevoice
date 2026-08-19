@@ -12,6 +12,7 @@ Voice id format: "<engine>/<voice>" e.g. "kokoro/af_heart", "qwen3/Aiden", "cust
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import threading
 
@@ -34,7 +35,38 @@ app.add_middleware(
 )
 
 manager = EngineManager()
-_synth_lock = threading.Lock()
+
+
+class _PrioritySynth:
+    """Serialize synthesis (one GPU op at a time) while letting interactive
+    requests (a user's click) jump ahead of queued prefetch requests."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._busy = False
+        self._high_waiting = 0
+
+    @contextlib.contextmanager
+    def guard(self, high_priority: bool):
+        with self._cond:
+            if high_priority:
+                self._high_waiting += 1
+                while self._busy:
+                    self._cond.wait()
+                self._high_waiting -= 1
+            else:
+                while self._busy or self._high_waiting > 0:
+                    self._cond.wait()
+            self._busy = True
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
+
+
+_synth = _PrioritySynth()
 
 # Voices exposed to the extension for the fast / quality preset modes.
 KOKORO_VOICES = [
@@ -91,6 +123,7 @@ def list_voices():
 class SynthesizeRequest(BaseModel):
     text: str
     voice: str = "kokoro/af_heart"
+    prefetch: bool = False  # true for lookahead; false (interactive) gets priority
 
 
 @app.post("/synthesize")
@@ -107,12 +140,12 @@ def synthesize(req: SynthesizeRequest):
             raise HTTPException(404, f"unknown custom voice: {name}")
         ref_audio = rec["ref_audio"]
         ref_text = rec.get("ref_text", "")
-        with _synth_lock:
+        with _synth.guard(high_priority=not req.prefetch):
             audio, sr = manager.synthesize(
                 "clone", text, ref_audio=ref_audio, ref_text=ref_text
             )
     elif engine in ("kokoro", "qwen3"):
-        with _synth_lock:
+        with _synth.guard(high_priority=not req.prefetch):
             audio, sr = manager.synthesize(engine, text, voice=name)
     else:
         raise HTTPException(400, f"unknown voice engine: {engine}")
@@ -150,7 +183,7 @@ def design_voice(req: DesignRequest):
         raise HTTPException(400, "name is required")
     if not req.instruct.strip():
         raise HTTPException(400, "instruct (voice description) is required")
-    with _synth_lock:
+    with _synth.guard(high_priority=True):
         audio, sr = manager.synthesize("design", SEED_TEXT, instruct=req.instruct)
     wav = _to_wav_bytes(audio, sr)
     rec = registry.add_designed_voice(req.name, req.instruct, wav, SEED_TEXT)
