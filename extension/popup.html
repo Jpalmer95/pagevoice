@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="brand">🔊 pagevoice</div>
+      <div class="status" id="status">Checking server…</div>
+
+      <button id="enable" class="primary">Enable reader on this page</button>
+      <button id="disable" class="secondary" hidden>Disable reader</button>
+
+      <label class="server">
+        <span>Server</span>
+        <input type="text" id="server" placeholder="http://127.0.0.1:8000" />
+      </label>
+
+      <div class="hint">
+        Space play/pause · [ ] prev/next · +/− speed · Esc close
+      </div>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>
