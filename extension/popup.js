@@ -1,6 +1,6 @@
 // pagevoice popup — activate/deactivate the reader on the current tab.
 
-const DEFAULT_SERVER = "http://127.0.0.1:8000";
+const DEFAULT_SERVER = "http://127.0.0.1:8765";
 
 const $ = (id) => document.getElementById(id);
 
@@ -15,14 +15,30 @@ function setStatus(text, kind) {
   el.className = "status" + (kind ? " " + kind : "");
 }
 
+function formatEndpoint(serverUrl) {
+  try {
+    const u = new URL(serverUrl);
+    if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") {
+      return u.host;
+    }
+    return u.port ? `:${u.port}` : "";
+  } catch {
+    return "";
+  }
+}
+
 async function checkHealth() {
   const res = await chrome.runtime.sendMessage({ type: "HEALTH" });
   if (res.ok && res.health) {
     const h = res.health;
-    setStatus(`Server online — GPU: ${h.gpu || "cpu"}`, "ok");
+    if (res.server) {
+      $("server").value = res.server;
+    }
+    const suffix = res.server ? ` (${formatEndpoint(res.server)})` : "";
+    setStatus(`Server online${suffix} — GPU: ${h.gpu || "cpu"}`, "ok");
     $("enable").disabled = false;
   } else {
-    setStatus("Server offline. Start it with server/run.sh", "err");
+    setStatus("Server offline. Run 'pagevoice start' or start PageVoice in Travellers Hub.", "err");
     $("enable").disabled = true;
   }
 }
@@ -63,17 +79,20 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("disable").onclick = disable;
 
   $("server").onchange = async (e) => {
-    await chrome.runtime.sendMessage({ type: "SET_SERVER", server: e.target.value.trim() || DEFAULT_SERVER });
+    const next = e.target.value.trim() || DEFAULT_SERVER;
+    const res = await chrome.runtime.sendMessage({ type: "SET_SERVER", server: next });
+    if (res?.server) $("server").value = res.server;
     checkHealth();
   };
 
-  // reflect current tab state via content script presence
+  // Reflect current tab state via explicit active response from content script
   const tab = await getActiveTab();
   try {
-    await chrome.tabs.sendMessage(tab.id, { type: "PING" });
-    // no error means content script is present -> show disable
-    $("enable").hidden = true;
-    $("disable").hidden = false;
+    const ping = await chrome.tabs.sendMessage(tab.id, { type: "PING" });
+    if (ping?.active) {
+      $("enable").hidden = true;
+      $("disable").hidden = false;
+    }
   } catch (_) {
     // content script not injected yet
   }

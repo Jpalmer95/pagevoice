@@ -11,6 +11,7 @@ so peak VRAM stays ~9GB on a 12GB card.
 """
 from __future__ import annotations
 
+import gc
 import threading
 from typing import Optional
 
@@ -46,7 +47,8 @@ class KokoroEngine:
 
     def unload(self) -> None:
         self._pipeline = None
-        self._free_cuda()
+        gc.collect()
+        _free_cuda()
 
 
 def _free_cuda():
@@ -97,6 +99,7 @@ class QwenEngine:
     def unload(self) -> None:
         self._model = None
         self._mode = None
+        gc.collect()
         _free_cuda()
 
     # ---- custom speaker ----
@@ -149,6 +152,10 @@ class EngineManager:
         if engine == "design":
             return self.qwen.synth_design(text, instruct=instruct or "A warm, engaging narrator voice.")
         raise ValueError(f"unknown engine: {engine}")
+
+    def unload_all(self) -> None:
+        self.qwen.unload()
+        self.kokoro.unload()
 
     def status(self) -> dict:
         import torch

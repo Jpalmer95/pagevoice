@@ -1,10 +1,15 @@
 {
   "manifest_version": 3,
   "name": "pagevoice",
-  "version": "0.1.0",
-  "description": "Local AI text-to-speech reader for web pages. Fast default voices, plus custom voice cloning and voice design (describe a voice). Runs entirely on your GPU via a local server.",
+  "version": "0.2.0",
+  "description": "Local AI text-to-speech reader for web pages. Fast default voices, custom voice cloning & design, interactive paragraph picking, continuous/single reading modes, and Travellers Hub mobile queue sync.",
   "permissions": ["activeTab", "scripting", "storage"],
-  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*.ts.net/*",
+    "http://*.ts.net/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },

@@ -6,7 +6,7 @@ subscription, no data leaves the machine.**
 
 ## Commands
 ```bash
-./run.sh        # server on http://127.0.0.1:8000
+./run.sh        # server on http://127.0.0.1:8765 (auto-falls back across 8765-8775)
 ```
 Two parts: the local **server** and the browser **extension**. Both must be running.
 

@@ -49,7 +49,7 @@ pip install -r requirements.txt
 Then start it:
 
 ```bash
-./run.sh            # serves on http://127.0.0.1:8000
+./run.sh            # serves on http://127.0.0.1:8765 (auto-falls back across 8765-8775 if busy)
 ```
 
 First time you use a Qwen3 model it downloads weights (~1.2 GB for 0.6B, ~3.4 GB for
@@ -71,7 +71,12 @@ First time you use a Qwen3 model it downloads weights (~1.2 GB for 0.6B, ~3.4 GB
 
 | Action | Control |
 |--------|---------|
-| Play / pause | `Space` or ▶ button |
+| Play / pause / continue | `Space` or ▶ button |
+| Pick paragraph anywhere on page | `P` or **🎯 Pick** button (works anytime, including SPAs; `Esc` cancels pick) |
+| Toggle Continuous vs Single ¶ | `C` or **🔁 Continuous / 1¶ Single** pill |
+| Read highlighted selection | `S` or **✂ Selection** pill |
+| Paragraph navigator & Rescan | **📑** button or location scrubber (`¶ X / N`) |
+| Send page & position to Phone Queue | **📱** button (resume on iPhone in Travellers Hub) |
 | Next / previous paragraph | `]` / `[` |
 | Speed up / down | `+` / `-` (or the slider) |
 | Close reader | `Esc` |
@@ -105,14 +110,17 @@ Only one Qwen model stays resident at a time, so peak VRAM is ~9 GB.
 ```
 pagevoice/
 ├── server/           # FastAPI TTS server
-│   ├── app.py        #   endpoints
+│   ├── app.py        #   endpoints (TTS, /extract, /library, /tracks, /unload)
+│   ├── extractor.py  #   web URL + pasted-text paragraph extraction
+│   ├── library.py    #   cross-device reading queue & position sync
+│   ├── tracks.py     #   continuous gapless MP3 builder (iOS lock-screen/offline)
 │   ├── manager.py    #   engine lifecycle (Kokoro + Qwen3)
 │   ├── voices.py     #   custom-voice persistence
 │   └── run.sh
 └── extension/        # Brave/Chrome MV3 extension
     ├── manifest.json
-    ├── background.js #   server proxy (no CORS issues)
-    ├── content.js    #   overlay reader + paragraph extraction
+    ├── background.js #   server proxy (local 8765-8775 + Tailscale HTTPS)
+    ├── content.js    #   overlay reader, 🎯 Pick mode, Continuous/Single, navigator
     ├── overlay.css
     └── popup.*       #   enable/disable + server config
 ```
