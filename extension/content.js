@@ -1116,8 +1116,26 @@
       const name = overlay.querySelector("#pv-cv-name").value.trim();
       const text = overlay.querySelector("#pv-cv-text").value.trim();
       if (!name) return alert("Please enter a voice name.");
-      await submitClone(name, text, recording.wav);
-      recording = null;
+      if (!recording || !recording.wav) {
+        setStatus("No recording ready yet — record a sample first.");
+        overlay.querySelector("#pv-cv-submit").hidden = true;
+        return;
+      }
+      const btn = overlay.querySelector("#pv-cv-submit");
+      const wav = recording.wav;
+      btn.disabled = true;
+      try {
+        const ok = await submitClone(name, text, wav);
+        if (ok && overlay) {
+          recording = null;
+          btn.hidden = true;
+          overlay.querySelector("#pv-record-btn").textContent = "🎙 Start recording";
+        }
+      } catch (e) {
+        setStatus("Clone error: " + (e?.message || e));
+      } finally {
+        btn.disabled = false;
+      }
     };
 
     // upload — explicit submit
@@ -1127,9 +1145,17 @@
       const file = overlay.querySelector("#pv-ul-file").files[0];
       if (!name) return alert("Please enter a voice name.");
       if (!file) return alert("Please choose an audio file first.");
-      setStatus("Processing audio…");
-      const buf = await decodeAudio(await file.arrayBuffer());
-      await submitClone(name, text, audioBufferToWav(buf));
+      const btn = overlay.querySelector("#pv-ul-submit");
+      btn.disabled = true;
+      try {
+        setStatus("Processing audio…");
+        const buf = await decodeAudio(await file.arrayBuffer());
+        await submitClone(name, text, audioBufferToWav(buf));
+      } catch (e) {
+        setStatus("Audio upload error: " + (e?.message || e));
+      } finally {
+        btn.disabled = false;
+      }
     };
 
     // describe
@@ -1137,13 +1163,21 @@
       const name = overlay.querySelector("#pv-ds-name").value.trim();
       const instruct = overlay.querySelector("#pv-ds-instruct").value.trim();
       if (!name || !instruct) return alert("Please enter a name and a voice description.");
-      setStatus("Designing voice (first use downloads the model)…");
-      const res = await send({ type: "DESIGN_VOICE", name, instruct });
-      if (!res?.ok) return setStatus("Error: " + (res?.error || "failed"));
-      currentVoice = "custom/" + res.result.name;
-      chrome.storage.local.set({ voice: currentVoice });
-      setStatus(`Voice "${res.result.name}" created.`);
-      await refreshVoiceSelect();
+      const btn = overlay.querySelector("#pv-ds-submit");
+      btn.disabled = true;
+      try {
+        setStatus("Designing voice (first use downloads the model)…");
+        const res = await send({ type: "DESIGN_VOICE", name, instruct });
+        if (!res?.ok) return setStatus("Error: " + (res?.error || "failed"));
+        currentVoice = "custom/" + res.result.name;
+        chrome.storage.local.set({ voice: currentVoice });
+        setStatus(`Voice "${res.result.name}" created.`);
+        await refreshVoiceSelect();
+      } catch (e) {
+        setStatus("Design error: " + (e?.message || e));
+      } finally {
+        btn.disabled = false;
+      }
     };
   }
 
@@ -1163,6 +1197,10 @@
   }
 
   async function submitClone(name, text, wavBuffer) {
+    if (!wavBuffer) {
+      setStatus("No audio sample available to clone.");
+      return false;
+    }
     setStatus("Cloning voice (first use downloads the model)…");
     const res = await send({
       type: "CLONE_VOICE",
@@ -1170,38 +1208,72 @@
       audio: bytesToBase64(new Uint8Array(wavBuffer)),
       refText: text,
     });
-    if (!res?.ok) return setStatus("Error: " + (res?.error || "failed"));
+    if (!res?.ok) {
+      setStatus("Error: " + (res?.error || "failed"));
+      return false;
+    }
     currentVoice = "custom/" + res.result.name;
     chrome.storage.local.set({ voice: currentVoice });
     setStatus(`Voice "${res.result.name}" created.`);
     await refreshVoiceSelect();
+    return true;
   }
 
   async function toggleRecording() {
-    if (recording) {
+    if (recording && recording.recorder && recording.recorder.state === "recording") {
       recording.recorder.stop();
       return;
+    }
+    if (recording) {
+      try {
+        recording.stream?.getTracks().forEach((t) => t.stop());
+      } catch (_) {}
+      recording = null;
+    }
+    if (overlay) {
+      overlay.querySelector("#pv-cv-submit").hidden = true;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
       const chunks = [];
-      recorder.ondataavailable = (e) => chunks.push(e.data);
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-        const buf = await decodeAudio(await blob.arrayBuffer());
-        recording = { ...recording, wav: audioBufferToWav(buf) };
-        overlay.querySelector("#pv-record-btn").textContent = "🎙 Re-record";
-        overlay.querySelector("#pv-cv-submit").hidden = false;
-        setStatus("Recording captured. Click 'Use this voice'.");
+        if (!overlay || !recording || recording.recorder !== recorder) return;
+        try {
+          if (!chunks.length) {
+            recording = null;
+            overlay.querySelector("#pv-record-btn").textContent = "🎙 Start recording";
+            setStatus("Recording was empty — try speaking a bit longer.");
+            return;
+          }
+          const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+          const buf = await decodeAudio(await blob.arrayBuffer());
+          if (!overlay || !recording || recording.recorder !== recorder) return;
+          recording = { ...recording, wav: audioBufferToWav(buf) };
+          overlay.querySelector("#pv-record-btn").textContent = "🎙 Re-record";
+          overlay.querySelector("#pv-cv-submit").hidden = false;
+          setStatus("Recording captured. Click 'Use this voice'.");
+        } catch (e) {
+          if (!overlay) return;
+          recording = null;
+          overlay.querySelector("#pv-record-btn").textContent = "🎙 Start recording";
+          overlay.querySelector("#pv-cv-submit").hidden = true;
+          setStatus("Could not decode recording: " + (e?.message || e));
+        }
       };
       recording = { stream, recorder, chunks, wav: null };
       recorder.start();
-      overlay.querySelector("#pv-record-btn").textContent = "⏹ Stop recording";
+      if (overlay) {
+        overlay.querySelector("#pv-record-btn").textContent = "⏹ Stop recording";
+      }
       setStatus("Recording… speak now.");
     } catch (e) {
-      setStatus("Mic error: " + e.message);
+      recording = null;
+      setStatus("Mic error: " + (e?.message || e));
     }
   }
 
@@ -1322,12 +1394,18 @@
     }
     audio.removeAttribute("src");
     resetCache();
-    if (recording) {
+    const activeRecording = recording;
+    recording = null;
+    if (activeRecording) {
       try {
-        recording.recorder.stop();
+        if (activeRecording.recorder?.state === "recording") {
+          activeRecording.recorder.stop();
+        }
+      } catch (_) {}
+      try {
+        activeRecording.stream?.getTracks().forEach((t) => t.stop());
       } catch (_) {}
     }
-    recording = null;
     detachParagraphListeners();
     clearHighlight();
     if (overlay) overlay.remove();
